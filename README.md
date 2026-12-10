@@ -1,6 +1,12 @@
 <h2 align="center">
   Real-Time Object Detection Meets DINOv3
 </h2>
+
+<h3 align="center">
+  
+ 🎉 We’re excited to introduce <a href="https://github.com/Intellindust-AI-Lab/H2-DETR">H2-DETR</a>, which substantially improves small object detection over DEIMv2 while achieving state-of-the-art performance in real-time object detection and instance segmentation. 🚀
+</h3>
+
 <h3 align="center">
   
   🎉 We’re excited to introduce <a href="https://intellindust-ai-lab.github.io/projects/EdgeCrafter/">EdgeCrafter</a> with SOTA performance on object detection, pose estimation as well as instance segmentation.🎉
@@ -69,6 +75,7 @@
  
   
 ## 🚀 Updates
+- [x] **\[2026.12.10\]** [H2-DETR](https://github.com/Intellindust-AI-Lab/H2-DETR), our latest work that substantially improves small object detection over DEIMv2 and achieves state-of-the-art performance in real-time object detection, is now open source! 🚀
 - [x] **\[2026.10.22\]** Fixed the FLOPs calculation logic. Previously, [calculate-flops](https://github.com/MrYxJ/calculate-flops.pytorch) omitted Attention FLOPs resulting in incorrect numbers, which has now been corrected.
 - [x] **\[2026.8.13\]** DEIMv2 has been integrated into [Intel® Geti™](https://github.com/open-edge-platform/geti): fine-tune the DINOv3 S/M/L variants on your own data with no code, train on Intel dGPU / iGPU / CPU, export to OpenVINO™ IR and optimized for INT8 for edge deployment.
 - [x] **\[2026.8.11\]**  [EdgeCrafter](https://intellindust-ai-lab.github.io/projects/EdgeCrafter/) has been accepted for publication in **TMLR 2026**  🎉 🎉.
