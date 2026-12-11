@@ -2,6 +2,9 @@
 DEIM: DETR with Improved Matching for Fast Convergence
 Copyright (c) 2024 The DEIM Authors. All Rights Reserved.
 ---------------------------------------------------------------------------------
+VIAME: early stopping (see _EarlyStopping). The rest of fit() is upstream's,
+unchanged.
+---------------------------------------------------------------------------------
 Modified from D-FINE (https://github.com/Peterande/D-FINE)
 Copyright (c) 2024 D-FINE authors. All Rights Reserved.
 """
@@ -17,6 +20,89 @@ from ..misc import dist_utils, stats
 from ._solver import BaseSolver
 from .det_engine import train_one_epoch, evaluate
 from ..optim.lr_scheduler import FlatCosineLRScheduler
+
+
+class _Epochs:
+    """range(start, end) that can skip ahead, so fit()'s loop body stays upstream's."""
+
+    def __init__(self, start, end):
+        self.next_epoch, self.end = start, end
+
+    def __iter__(self):
+        while self.next_epoch < self.end:
+            epoch = self.next_epoch
+            self.next_epoch += 1
+            yield epoch
+
+    def jump_to(self, epoch):
+        self.next_epoch = max(self.next_epoch, epoch)
+
+
+class _EarlyStopping:
+    """Plateau handling for both stages of DEIM's schedule.
+
+    Configured by the training YAML's optional `early_stopping` mapping:
+
+      enabled          off unless true
+      aug_patience     augmented epochs without a gain before the run skips
+                       to the no-augmentation stage; 0 never skips
+      no_aug_patience  no-augmentation epochs without a gain before the run
+                       ends; 0 runs the stage out
+      min_delta        smallest gain in validation mAP that counts
+      ignore_before    augmented epochs before this one are not counted
+
+    Skipping is a jump of the epoch counter to stop_epoch, which is exactly
+    the state the full schedule reaches there: the data pipeline and the
+    iteration-based learning rate both key off the epoch, and upstream's
+    switch reloads best_stg1.pth and restarts the EMA. Without a gain the
+    no-augmentation stage otherwise reloads best_stg1.pth every epoch until
+    the schedule ends.
+    """
+
+    def __init__(self, yaml_cfg, stop_epoch):
+        options = dict(yaml_cfg.get('early_stopping') or {})
+        self.enabled = bool(options.get('enabled', False))
+        self.aug_patience = int(options.get('aug_patience', 0))
+        self.no_aug_patience = int(options.get('no_aug_patience', 0))
+        self.min_delta = float(options.get('min_delta', 0.0))
+        self.ignore_before = int(options.get('ignore_before', 0))
+        self.stop_epoch = stop_epoch
+        self.best, self.bad = None, 0
+
+    def _count(self, score):
+        if self.best is None or score > self.best + self.min_delta:
+            self.best, self.bad = score, 0
+        else:
+            self.bad += 1
+
+    def update(self, epoch, test_stats, epochs, output_dir):
+        """Returns True when the run should end after this epoch."""
+        if not self.enabled or not test_stats:
+            return False
+        key = 'coco_eval_bbox' if 'coco_eval_bbox' in test_stats else next(iter(test_stats))
+        score = float(test_stats[key][0])
+
+        if epoch < self.stop_epoch:
+            if epoch < self.ignore_before:
+                return False
+            self._count(score)
+            if (self.aug_patience > 0 and self.bad >= self.aug_patience
+                    and epoch + 1 < self.stop_epoch
+                    and output_dir and (output_dir / 'best_stg1.pth').exists()):
+                print(f'Early stopping: no gain in {self.bad} augmented epochs; '
+                      f'skipping from epoch {epoch + 1} to {self.stop_epoch}, '
+                      f'the no-augmentation stage')
+                epochs.jump_to(self.stop_epoch)
+            return False
+
+        if epoch == self.stop_epoch:
+            self.best, self.bad = None, 0
+        self._count(score)
+        if self.no_aug_patience > 0 and self.bad >= self.no_aug_patience:
+            print(f'Early stopping: no gain in {self.bad} no-augmentation '
+                  f'epochs; ending the run after epoch {epoch}')
+            return True
+        return False
 
 
 class DetSolver(BaseSolver):
@@ -68,7 +154,11 @@ class DetSolver(BaseSolver):
         best_stat_print = best_stat.copy()
         start_time = time.time()
         start_epoch = self.last_epoch + 1
-        for epoch in range(start_epoch, args.epoches):
+        epochs = _Epochs(start_epoch, args.epoches)
+        early_stopping = _EarlyStopping(
+            getattr(self.cfg, 'yaml_cfg', {}) or {},
+            self.train_dataloader.collate_fn.stop_epoch)
+        for epoch in epochs:
 
             self.train_dataloader.set_epoch(epoch)
             # self.train_dataloader.dataset.set_epoch(epoch)
@@ -184,6 +274,11 @@ class DetSolver(BaseSolver):
                         for name in filenames:
                             torch.save(coco_evaluator.coco_eval["bbox"].eval,
                                     self.output_dir / "eval" / name)
+
+            # Every rank sees the same synchronised test_stats, so every rank
+            # makes the same decision, as upstream's stage-2 reloads assume.
+            if early_stopping.update(epoch, test_stats, epochs, self.output_dir):
+                break
 
         total_time = time.time() - start_time
         total_time_str = str(datetime.timedelta(seconds=int(total_time)))
