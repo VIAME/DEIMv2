@@ -19,6 +19,19 @@ from ..core import register
 import logging
 from .common import get_activation
 
+
+def _rank():
+    # A single-GPU run is not launched under torchrun and has no process
+    # group, where torch.distributed.get_rank() raises rather than answer 0.
+    if torch.distributed.is_available() and torch.distributed.is_initialized():
+        return torch.distributed.get_rank()
+    return 0
+
+
+def _barrier():
+    if torch.distributed.is_available() and torch.distributed.is_initialized():
+        torch.distributed.barrier()
+
 # Constants for initialization
 kaiming_normal_ = nn.init.kaiming_normal_
 zeros_ = nn.init.zeros_
@@ -559,14 +572,15 @@ class HGNetv2(nn.Module):
                     print(f"Loaded stage1 {name} HGNetV2 from local file.")
                 else:
                     # If the file doesn't exist locally, download from the URL
-                    if torch.distributed.get_rank() == 0:
+                    if _rank() == 0:
                         print(GREEN + "If the pretrained HGNetV2 can't be downloaded automatically. Please check your network connection." + RESET)
                         print(GREEN + "Please check your network connection. Or download the model manually from " + RESET + f"{download_url}" + GREEN + " to " + RESET + f"{local_model_dir}." + RESET)
                         state = torch.hub.load_state_dict_from_url(download_url, map_location='cpu', model_dir=local_model_dir)
-                        torch.distributed.barrier()
+                        _barrier()
                     else:
-                        torch.distributed.barrier()
-                        state = torch.load(local_model_dir)
+                        _barrier()
+                        # rank 0 has downloaded it under the URL's file name
+                        state = torch.load(os.path.join(local_model_dir, os.path.basename(download_url)), map_location='cpu')
 
                     print(f"Loaded stage1 {name} HGNetV2 from URL.")
 
@@ -580,12 +594,13 @@ class HGNetv2(nn.Module):
                     self.load_state_dict(state)
 
             except (Exception, KeyboardInterrupt) as e:
-                if torch.distributed.get_rank() == 0:
+                if _rank() == 0:
                     print(f"{str(e)}")
                     logging.error(RED + "CRITICAL WARNING: Failed to load pretrained HGNetV2 model" + RESET)
                     logging.error(GREEN + "Please check your network connection. Or download the model manually from " \
                                 + RESET + f"{download_url}" + GREEN + " to " + RESET + f"{local_model_dir}." + RESET)
-                exit()
+                # exit() would end the run with status 0, as if it had trained
+                raise SystemExit(1) from e
 
     @staticmethod
     def load_partial_state_dict(model, state_dict):
